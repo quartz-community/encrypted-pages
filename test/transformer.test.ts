@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { EncryptedPages, decrypt, inheritedPasswords } from "../src/transformer";
+import { EncryptedPages, PASSWORD_KEY, decrypt, inheritedPasswords } from "../src/transformer";
 import { createCtx } from "./helpers";
 import type { Root as HastRoot, Element } from "hast";
 import { VFile } from "vfile";
@@ -351,6 +351,66 @@ describe("EncryptedPages transformer", () => {
   });
 });
 
+describe("the password is not left where a component shows it", () => {
+  it("takes it out of the frontmatter and note-properties' copy, and keeps it apart", async () => {
+    const tree = createHastTree("Secret content");
+    const vfile = new VFile("");
+    vfile.data = {
+      frontmatter: { title: "Secret", password: "hunter2", tags: ["private"] },
+      // note-properties (order 5) copies the frontmatter it shows; with includeAll: true, all of it
+      noteProperties: { properties: { password: "hunter2", tags: ["private"] }, hideView: false },
+    };
+
+    await runTransformer(tree, vfile, { iterations: 1000 });
+
+    const data = vfile.data as Record<string, unknown>;
+    expect(data.frontmatter).toEqual({ title: "Secret", tags: ["private"] });
+    expect(data.noteProperties).toEqual({ properties: { tags: ["private"] }, hideView: false });
+    expect(data[PASSWORD_KEY]).toBe("hunter2");
+    expect(JSON.stringify([data.frontmatter, data.noteProperties])).not.toContain("hunter2");
+    // and the page is still encrypted with it
+    const container = tree.children[0] as Element;
+    expect(decrypt(container.properties?.["data-encrypted"] as string, "hunter2", 1000)).toContain(
+      "Secret content",
+    );
+  });
+
+  it("takes out a custom password field", async () => {
+    const tree = createHastTree("x");
+    const vfile = new VFile("");
+    vfile.data = {
+      frontmatter: { title: "T", secret: "s3cret", password: "not the field" },
+      noteProperties: { properties: { secret: "s3cret" } },
+    };
+    await runTransformer(tree, vfile, { passwordField: "secret", iterations: 1000 });
+    const data = vfile.data as Record<string, unknown>;
+    expect(data.frontmatter).toEqual({ title: "T", password: "not the field" });
+    expect(data.noteProperties).toEqual({ properties: {} });
+    expect(data[PASSWORD_KEY]).toBe("s3cret");
+  });
+
+  it("takes out a value that isn't a password too (the page stays locked)", async () => {
+    const tree = createHastTree("x");
+    const vfile = new VFile("");
+    vfile.data = { frontmatter: { title: "T", password: ["a", "b"] } };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await runTransformer(tree, vfile, { iterations: 1000 });
+    warn.mockRestore();
+    expect((vfile.data as Record<string, unknown>).frontmatter).toEqual({ title: "T" });
+    expect((vfile.data as Record<string, unknown>).encrypted).toBe(true);
+  });
+
+  it("leaves pages without a password as they are", async () => {
+    const tree = createHastTree("x");
+    const vfile = new VFile("");
+    vfile.data = { frontmatter: { title: "T" }, noteProperties: { properties: { title: "T" } } };
+    await runTransformer(tree, vfile);
+    const data = vfile.data as Record<string, unknown>;
+    expect(data.frontmatter).toEqual({ title: "T" });
+    expect(data[PASSWORD_KEY]).toBeUndefined();
+  });
+});
+
 describe("EncryptedPages on pages rendered from files (quartz-community/bases-page#11)", () => {
   const note = (slug: string, frontmatter: Record<string, unknown>) => {
     const vfile = new VFile("");
@@ -393,6 +453,32 @@ describe("EncryptedPages on pages rendered from files (quartz-community/bases-pa
     expect(decrypt(ciphertext!, "hunter2", 1000)).toContain("canvas text");
     expect((vfile.data as Record<string, unknown>).encrypted).toBe(true);
     expect(inheritedPasswords.get(vfile.data)).toBe("hunter2");
+  });
+
+  it("inherits the password of a note it was already taken out of", async () => {
+    const moved = note("moved", {});
+    (moved[1].data as Record<string, unknown>)[PASSWORD_KEY] = "s3cret";
+    const tree = createHastTree("canvas text");
+    const vfile = new VFile("");
+    vfile.data = {
+      frontmatter: { title: "Board" },
+      relativePath: "Board.canvas",
+      referencedBy: ["moved"],
+    } as Record<string, unknown>;
+    const transformer = EncryptedPages({ iterations: 1000 }) as unknown as {
+      virtualPageHtmlPlugins(ctx: unknown, content: unknown): unknown[];
+    };
+    for (const entry of transformer.virtualPageHtmlPlugins(createCtx(), [moved])) {
+      const attacher = (Array.isArray(entry) ? entry[0] : entry) as () => (
+        tree: HastRoot,
+        file: VFile,
+      ) => void;
+      attacher()(tree, vfile);
+    }
+    const container = tree.children[0] as Element;
+    expect(decrypt(container.properties?.["data-encrypted"] as string, "s3cret", 1000)).toContain(
+      "canvas text",
+    );
   });
 
   it("leaves a canvas linked only from unencrypted pages, or from nothing, alone", async () => {

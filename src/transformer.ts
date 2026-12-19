@@ -82,6 +82,50 @@ export const inheritedPasswords = new WeakMap<object, string>();
  */
 export const SOURCE_KEY = "encryptedPagesSource";
 
+/**
+ * `file.data` key of a page's password once it is out of the frontmatter (see
+ * {@link hidePassword}). The emitter and the virtual pages' pass read it from here.
+ */
+export const PASSWORD_KEY = "encryptedPagesPassword";
+
+/**
+ * Takes the password field out of the page's frontmatter, and out of note-properties' copy of the
+ * frontmatter (made earlier, at order 5), so that nothing shows it: with `includeAll: true`
+ * note-properties published it in the page's HTML in the clear, outside the encrypted content,
+ * and a Bases view can show any property. The password itself is kept under
+ * {@link PASSWORD_KEY}, which no component displays.
+ */
+export function hidePassword(
+  data: Record<string, unknown>,
+  options: EncryptedPagesOptions,
+  password: string | undefined,
+): void {
+  const frontmatter = data.frontmatter as Record<string, unknown> | undefined;
+  if (frontmatter && options.passwordField in frontmatter) {
+    data.frontmatter = { ...frontmatter };
+    delete (data.frontmatter as Record<string, unknown>)[options.passwordField];
+  }
+  const noteProperties = data.noteProperties as
+    { properties?: Record<string, unknown> } | undefined;
+  if (noteProperties?.properties && options.passwordField in noteProperties.properties) {
+    const properties = { ...noteProperties.properties };
+    delete properties[options.passwordField];
+    data.noteProperties = { ...noteProperties, properties };
+  }
+  if (password !== undefined) data[PASSWORD_KEY] = password;
+}
+
+/** A page's password: kept by {@link hidePassword}, else still in its frontmatter. */
+function pagePassword(
+  data: Record<string, unknown> | undefined,
+  options: EncryptedPagesOptions,
+  file?: VFile,
+): string | undefined {
+  const kept = data?.[PASSWORD_KEY];
+  if (typeof kept === "string") return kept;
+  return passwordIn(data?.frontmatter, options, file);
+}
+
 export interface EncryptedSource {
   tree: HastRoot;
   /** base64 */
@@ -227,8 +271,10 @@ function warnIfNumberLosesDigits(file: VFile, options: EncryptedPagesOptions, va
 
 const rehypeEncryptedPages = (options: EncryptedPagesOptions): Plugin<[], HastRoot> => {
   return () => (tree: HastRoot, file: VFile) => {
-    const password = passwordIn(file.data?.frontmatter, options, file);
+    const data = file.data as Record<string, unknown>;
+    const password = pagePassword(data, options, file);
     if (password) encryptTree(tree, file, password, options, true);
+    hidePassword(data, options, password);
   };
 };
 
@@ -283,15 +329,16 @@ const rehypeEncryptedVirtualPages = (
 ): Plugin<[], HastRoot> => {
   const passwordBySlug = new Map<string, string>();
   for (const [, file] of content) {
-    const password = passwordIn(file.data?.frontmatter, options);
+    const password = pagePassword(file.data as Record<string, unknown>, options);
     if (password && typeof file.data?.slug === "string")
       passwordBySlug.set(file.data.slug, password);
   }
 
   return () => (tree: HastRoot, file: VFile) => {
-    const own = passwordIn(file.data?.frontmatter, options, file);
+    const own = pagePassword(file.data as Record<string, unknown>, options, file);
     if (own) {
       encryptTree(tree, file, own, options);
+      hidePassword(file.data as Record<string, unknown>, options, own);
       return;
     }
 

@@ -8,7 +8,7 @@ import type {
   QuartzEmitterPlugin,
 } from "@quartz-community/types";
 import { joinSegments } from "@quartz-community/types";
-import { encryptAesGcm, inheritedPasswords, textPassword } from "./transformer";
+import { PASSWORD_KEY, encryptAesGcm, inheritedPasswords, textPassword } from "./transformer";
 import type { EncryptedContentIndexOptions } from "./types";
 
 export const SHADOW_INDEX_VERSION = 1 as const;
@@ -88,8 +88,11 @@ export const EncryptedContentIndex: QuartzEmitterPlugin<Partial<EncryptedContent
 
       const frontmatter = (data.frontmatter as Record<string, unknown> | undefined) ?? {};
       // a page locked because its password isn't text or a number has no entry: nobody can unlock it
+      // (the transformer moves the password out of the frontmatter, to PASSWORD_KEY)
       const password =
-        textPassword(frontmatter[passwordField]) ?? textPassword(inheritedPasswords.get(file.data));
+        textPassword(data[PASSWORD_KEY]) ??
+        textPassword(frontmatter[passwordField]) ??
+        textPassword(inheritedPasswords.get(file.data));
       if (password === undefined) continue;
 
       const iterations = extractIterationsFromTree(tree as Root);
