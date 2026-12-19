@@ -6,7 +6,7 @@ import type { Root as HastRoot, Element } from "hast";
 import { VFile } from "vfile";
 import { EncryptedContentIndex, SHADOW_INDEX_VERSION } from "../src/emitter";
 import type { ShadowIndexFile, ShadowContentIndexEntry } from "../src/emitter";
-import { decrypt, inheritedPasswords } from "../src/transformer";
+import { PASSWORD_KEY, decrypt, inheritedPasswords } from "../src/transformer";
 import { createCtx } from "./helpers";
 import type { ProcessedContent } from "@quartz-community/types";
 
@@ -126,6 +126,16 @@ describe("EncryptedContentIndex emitter", () => {
     expect(decoded.entry.links).toEqual(["other/page"]);
     expect(decoded.entry.content).toBe("");
     expect(decoded.entry.description).toBe("");
+  });
+
+  it("reads a password the transformer took out of the frontmatter", async () => {
+    const [tree, vfile] = makeEncryptedContent("moved", "unused", { iterations: 1000 });
+    const data = vfile.data as Record<string, unknown>;
+    data.frontmatter = { title: "moved", tags: [] };
+    data[PASSWORD_KEY] = "s3cret";
+    const index = await runEmitter([[tree, vfile]]);
+    expect(index.entries).toHaveLength(1);
+    expect(decrypt(index.entries[0]!.ciphertext, "s3cret", 1000)).toContain("moved");
   });
 
   it("skips non-encrypted pages", async () => {
